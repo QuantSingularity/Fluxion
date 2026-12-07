@@ -2,6 +2,7 @@
 Comprehensive settings configuration for Fluxion backend
 """
 
+import re
 from typing import Any, List, Optional
 
 from pydantic import Field, field_validator
@@ -153,6 +154,62 @@ class BlockchainSettings(BaseSettings):
     ASSET_VAULT_ADDRESS: Optional[str] = Field(default=None)
     ETHERSCAN_API_KEY: Optional[str] = Field(default=None)
     POLYGONSCAN_API_KEY: Optional[str] = Field(default=None)
+
+    # On-chain integration (services.blockchain). Disabled by default; when
+    # enabled the backend reads protocol state from ETH_RPC_URL and, if a
+    # signer is configured, sends keeper and operator transactions.
+    BLOCKCHAIN_ENABLED: bool = Field(default=False)
+    LIQUIDATION_ENGINE_ADDRESS: Optional[str] = Field(default=None)
+    BLOCKCHAIN_PRIVATE_KEY: Optional[str] = Field(default=None, repr=False)
+    BLOCKCHAIN_DEPLOYMENTS_FILE: Optional[str] = Field(default=None)
+    BLOCKCHAIN_REQUEST_TIMEOUT: float = Field(default=15.0, gt=0)
+    BLOCKCHAIN_TX_TIMEOUT: float = Field(default=120.0, gt=0)
+    BLOCKCHAIN_CONFIRMATIONS: int = Field(default=1, ge=1, le=64)
+    BLOCKCHAIN_GAS_LIMIT_MULTIPLIER: float = Field(default=1.2, ge=1.0, le=3.0)
+    BLOCKCHAIN_START_BLOCK: int = Field(default=0, ge=0)
+    BLOCKCHAIN_LOG_CHUNK_SIZE: int = Field(default=2000, ge=1, le=100000)
+    BLOCKCHAIN_MAX_LOG_RESULTS: int = Field(default=500, ge=1, le=10000)
+
+    @field_validator("ETH_RPC_URL")
+    @classmethod
+    def validate_rpc_url(cls, v: str) -> str:
+        v = v.strip()
+        if not v.startswith(("http://", "https://")):
+            raise ValueError("ETH_RPC_URL must be an http(s) URL")
+        return v
+
+    @field_validator(
+        "SUPPLY_CHAIN_ADDRESS",
+        "LIQUIDITY_POOL_ADDRESS",
+        "SYNTHETIC_ASSET_ADDRESS",
+        "GOVERNANCE_TOKEN_ADDRESS",
+        "ASSET_VAULT_ADDRESS",
+        "LIQUIDATION_ENGINE_ADDRESS",
+        mode="before",
+    )
+    @classmethod
+    def validate_contract_address(cls, v: Any) -> Optional[str]:
+        if v is None:
+            return None
+        v = str(v).strip()
+        if not v:
+            return None
+        if not re.fullmatch(r"0x[0-9a-fA-F]{40}", v):
+            raise ValueError("contract addresses must be 0x-prefixed 20-byte hex")
+        return v
+
+    @field_validator("BLOCKCHAIN_PRIVATE_KEY", mode="before")
+    @classmethod
+    def validate_private_key(cls, v: Any) -> Optional[str]:
+        if v is None:
+            return None
+        v = str(v).strip()
+        if not v:
+            return None
+        v = v[2:] if v.startswith(("0x", "0X")) else v
+        if not re.fullmatch(r"[0-9a-fA-F]{64}", v):
+            raise ValueError("BLOCKCHAIN_PRIVATE_KEY must be a 32-byte hex string")
+        return "0x" + v.lower()
 
 
 class ComplianceSettings(BaseSettings):

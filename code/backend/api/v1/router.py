@@ -6,6 +6,7 @@ Aggregates all API routes for version 1 of the API
 from api.routes import (
     analytics,
     auth,
+    blockchain,
     compliance,
     health,
     markets,
@@ -43,6 +44,9 @@ api_router.include_router(analytics.router, prefix="/analytics", tags=["Analytic
 api_router.include_router(markets.router, prefix="/markets", tags=["Markets"])
 
 api_router.include_router(ml.router, tags=["ML"])
+
+# On-chain routes (protocol contracts); read access is public
+api_router.include_router(blockchain.router, tags=["Blockchain"])
 
 # Compliance and KYC routes
 api_router.include_router(compliance.router, tags=["Compliance"])

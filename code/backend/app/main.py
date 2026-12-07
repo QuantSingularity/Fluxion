@@ -17,6 +17,7 @@ from fastapi.responses import JSONResponse
 from middleware.rate_limit_middleware import RateLimitMiddleware
 from middleware.security_middleware import SecurityMiddleware
 from schemas.base import ErrorResponse, ValidationErrorResponse
+from services.blockchain import get_blockchain_service
 from services.ml import get_ml_gateway
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
@@ -47,11 +48,15 @@ async def lifespan(app: FastAPI):
         except Exception as ml_exc:
             logger.error(f"ML gateway failed to start: {str(ml_exc)}")
 
+        try:
+            await get_blockchain_service().startup()
+        except Exception as chain_exc:
+            logger.error(f"Blockchain service failed to start: {str(chain_exc)}")
+
         # Additional startup tasks can be added here
         # - Initialize Redis connection
         # - Start background tasks
         # - Load ML models
-        # - Initialize blockchain connections
 
         logger.info("Application startup completed")
 
@@ -66,6 +71,7 @@ async def lifespan(app: FastAPI):
 
     try:
         await get_ml_gateway().shutdown()
+        await get_blockchain_service().shutdown()
         await close_database()
         logger.info("Database connections closed")
 

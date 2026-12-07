@@ -8,6 +8,7 @@ from typing import Any, Dict
 from config.database import DatabaseHealthCheck
 from config.settings import settings
 from fastapi import APIRouter
+from services.blockchain import get_blockchain_service
 from services.ml import get_ml_gateway
 
 router = APIRouter()
@@ -48,6 +49,20 @@ async def health_detailed() -> Dict[str, Any]:
     except Exception as exc:
         ml = {"status": "unavailable", "error": str(exc)}
 
+    try:
+        chain_report = await get_blockchain_service().status()
+        if not chain_report["enabled"]:
+            blockchain = {"status": "disabled"}
+        else:
+            blockchain = {
+                "status": "healthy" if chain_report["connected"] else "degraded",
+                "chain_id": chain_report["network"]["chain_id"],
+                "latest_block": chain_report["network"]["latest_block"],
+                "error": chain_report["error"],
+            }
+    except Exception as exc:
+        blockchain = {"status": "unavailable", "error": str(exc)}
+
     return {
         "status": overall,
         "version": settings.app.VERSION,
@@ -57,6 +72,7 @@ async def health_detailed() -> Dict[str, Any]:
             "database_primary": db_write,
             "database_replica": db_read,
             "ml": ml,
+            "blockchain": blockchain,
         },
     }
 
