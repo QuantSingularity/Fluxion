@@ -1,4 +1,5 @@
 import asyncio
+import atexit
 import importlib
 import logging
 import sys
@@ -55,6 +56,34 @@ class _LocalBackend:
         self.service: Any = None
         self.errors: Tuple[type, ...] = ()
         self.not_ready: Optional[type] = None
+        self.cancelled: Tuple[type, ...] = ()
+        self._threads: List[threading.Thread] = []
+        self._threads_lock = threading.Lock()
+        self._atexit_registered = False
+
+    def _spawn(self, target: Any, name: str) -> None:
+        thread = threading.Thread(target=target, name=name, daemon=True)
+        with self._threads_lock:
+            self._threads = [t for t in self._threads if t.is_alive()]
+            self._threads.append(thread)
+        thread.start()
+
+    def _shutdown_sync(self, timeout: float = 60.0) -> None:
+        """Cancel running training and wait for the worker threads.
+
+        Torch worker threads must not still be running when the interpreter
+        exits, otherwise the process aborts with
+        "terminate called without an active exception".
+        """
+        service = self.service
+        if service is not None:
+            service.shutdown(timeout)
+        with self._threads_lock:
+            threads, self._threads = self._threads, []
+        current = threading.current_thread()
+        for thread in threads:
+            if thread is not current:
+                thread.join(timeout)
 
     @staticmethod
     def importable() -> bool:
@@ -70,25 +99,33 @@ class _LocalBackend:
             _ensure_path()
             service_mod = importlib.import_module("ml_models.serving.service")
             features_mod = importlib.import_module("ml_models.data.features")
+            training_mod = importlib.import_module("ml_models.core.training")
             self.errors = (features_mod.InputError,)
             self.not_ready = service_mod.ModelNotReady
+            self.cancelled = (training_mod.TrainingCancelled,)
             self.service = service_mod.ModelService(Path(settings.ml.ML_MODEL_PATH))
 
         await asyncio.to_thread(build)
+        if not self._atexit_registered:
+            atexit.register(self._shutdown_sync)
+            self._atexit_registered = True
         if settings.ml.ML_AUTO_BOOTSTRAP and not self.service.ready():
-            threading.Thread(
-                target=self._bootstrap, name="ml-bootstrap", daemon=True
-            ).start()
+            self._spawn(self._bootstrap, "ml-bootstrap")
 
     def _bootstrap(self) -> None:
         try:
             self.service.bootstrap(settings.ml.ML_BOOTSTRAP_PROFILE)
+        except self.cancelled:
+            logger.info("ML model bootstrap cancelled")
         except Exception:
             logger.exception("ML model bootstrap failed")
 
     async def stop(self) -> None:
         if self.service is not None:
-            await asyncio.to_thread(self.service.shutdown)
+            await asyncio.to_thread(self._shutdown_sync)
+        if self._atexit_registered:
+            atexit.unregister(self._shutdown_sync)
+            self._atexit_registered = False
 
     def _dispatch(self, op: str, payload: Dict[str, Any], rid: Optional[str]) -> Any:
         svc = self.service
@@ -138,10 +175,12 @@ class _LocalBackend:
         def job() -> None:
             try:
                 self.service.train(models, profile)
+            except self.cancelled:
+                logger.info("ML training cancelled")
             except Exception:
                 logger.exception("ML training failed")
 
-        threading.Thread(target=job, name="ml-train", daemon=True).start()
+        self._spawn(job, "ml-train")
         return {"status": "started", "models": models, "profile": profile}
 
 

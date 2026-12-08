@@ -25,6 +25,21 @@ if _CODE_DIR not in sys.path:
     sys.path.insert(0, _CODE_DIR)
 
 
+@pytest.fixture(scope="session", autouse=True)
+def _stop_ml_background_work():
+    """Cancel and join ML training threads before the interpreter exits.
+
+    Some tests start the ML gateway lazily (e.g. via /health/detailed) with
+    ML_AUTO_BOOTSTRAP enabled, which trains models in a background thread.
+    Leaving that thread running while pytest exits aborts the process
+    ("terminate called without an active exception", exit code 134).
+    """
+    yield
+    from services.ml import reset_ml_gateway
+
+    asyncio.run(reset_ml_gateway())
+
+
 @pytest.fixture(scope="session")
 def ml_models_ready(tmp_path_factory):
     from config.settings import settings

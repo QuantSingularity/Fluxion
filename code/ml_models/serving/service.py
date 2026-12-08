@@ -9,6 +9,7 @@ from typing import Any, Callable, Dict, Iterable, List, Optional
 from ml_models.anomaly.detector import AnomalyDetector, train_anomaly_model
 from ml_models.config import MODEL_TYPES, PROFILES
 from ml_models.core.registry import ModelVersionManager
+from ml_models.core.training import TrainingCancelled, cancel_scope
 from ml_models.data.features import InputError
 from ml_models.data.synthetic import market_records, supply_chain_frame
 from ml_models.forecasting.liquidity import LiquidityForecaster, train_liquidity_model
@@ -68,6 +69,7 @@ class ModelService:
         self._cache_lock = threading.RLock()
         self._train_lock = threading.Lock()
         self._state_lock = threading.Lock()
+        self._stop = threading.Event()
         self._state: Dict[str, Any] = {"running": False, "last": None, "error": None}
         self._since_flush = 0
 
@@ -195,19 +197,33 @@ class ModelService:
             raise ValueError(f"Unknown model types: {', '.join(unknown)}")
         if not self._train_lock.acquire(blocking=False):
             raise RuntimeError("Training already in progress")
-        with self._state_lock:
-            self._state = {"running": True, "last": None, "error": None}
         summary: Dict[str, Any] = {}
         try:
+            if self._stop.is_set():
+                raise TrainingCancelled("Model service is shutting down")
+            with self._state_lock:
+                self._state = {"running": True, "last": None, "error": None}
             cfg = PROFILES[profile]
             datasets = datasets or {}
-            for model_type in selected:
-                summary[model_type] = self._train_one(
-                    model_type, cfg, datasets.get(model_type), seed, cfg["batch_size"]
-                )
+            with cancel_scope(self._stop):
+                for model_type in selected:
+                    if self._stop.is_set():
+                        raise TrainingCancelled("Training cancelled")
+                    summary[model_type] = self._train_one(
+                        model_type,
+                        cfg,
+                        datasets.get(model_type),
+                        seed,
+                        cfg["batch_size"],
+                    )
             with self._state_lock:
                 self._state = {"running": False, "last": summary, "error": None}
             return summary
+        except TrainingCancelled as exc:
+            logger.info("Training stopped: %s", exc)
+            with self._state_lock:
+                self._state = {"running": False, "last": summary, "error": str(exc)}
+            raise
         except Exception as exc:
             logger.exception("Training failed")
             with self._state_lock:
@@ -270,5 +286,21 @@ class ModelService:
         logger.info("Bootstrapping missing models: %s", ", ".join(missing))
         return self.train(missing, profile)
 
-    def shutdown(self) -> None:
+    def shutdown(self, timeout: Optional[float] = 60.0) -> bool:
+        """Stop any running training job, wait for it, then flush metadata.
+
+        Training runs in background threads that use torch. If one is still
+        running when the interpreter exits, torch's native threads are torn
+        down underneath it and the process aborts. Returns True when no
+        training job is left running.
+        """
+        self._stop.set()
+        idle = self._train_lock.acquire(
+            timeout=-1 if timeout is None else max(timeout, 0)
+        )
+        if idle:
+            self._train_lock.release()
+        else:
+            logger.warning("Training did not stop within %ss", timeout)
         self.manager.flush()
+        return idle

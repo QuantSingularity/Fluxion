@@ -12,6 +12,7 @@ from ml_models.config import (
     SUPPLY_CHAIN_HORIZON,
     ServiceSettings,
 )
+from ml_models.core.training import TrainingCancelled
 from ml_models.serving.metrics import Metrics
 from ml_models.serving.service import ModelService
 
@@ -117,6 +118,8 @@ class Application:
         def job() -> None:
             try:
                 self.service.train(models, profile)
+            except TrainingCancelled:
+                logger.info("Background training cancelled")
             except Exception:
                 logger.exception("Background training failed")
 

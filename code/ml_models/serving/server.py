@@ -7,6 +7,7 @@ from http.server import ThreadingHTTPServer
 from typing import Any, Tuple
 
 from ml_models.config import ServiceSettings
+from ml_models.core.training import TrainingCancelled
 from ml_models.serving.app import Application
 from ml_models.serving.handlers import make_handler
 from ml_models.serving.metrics import make_metrics_handler
@@ -42,6 +43,8 @@ def main() -> None:
         def bootstrap() -> None:
             try:
                 service.bootstrap(settings.bootstrap_profile)
+            except TrainingCancelled:
+                logger.info("Model bootstrap cancelled")
             except Exception:
                 logger.exception("Model bootstrap failed")
 

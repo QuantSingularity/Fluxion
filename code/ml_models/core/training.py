@@ -3,7 +3,9 @@ from __future__ import annotations
 import copy
 import logging
 import random
-from typing import Any, Callable, List, Optional, Tuple
+import threading
+from contextlib import contextmanager
+from typing import Any, Callable, Iterator, List, Optional, Tuple
 
 import numpy as np
 import torch
@@ -13,6 +15,34 @@ from torch.utils.data import DataLoader, TensorDataset
 logger = logging.getLogger(__name__)
 
 StepFn = Callable[[nn.Module, torch.Tensor, torch.Tensor], torch.Tensor]
+
+
+class TrainingCancelled(Exception):
+    """Raised when a running training job is asked to stop (e.g. on shutdown)."""
+
+
+_cancel_scope = threading.local()
+
+
+@contextmanager
+def cancel_scope(event: threading.Event) -> Iterator[None]:
+    """Make ``event`` the cancellation signal for training run on this thread.
+
+    ``ModelTrainer.train`` checks the signal once per epoch, so a job stops
+    within one epoch of the event being set instead of running to completion
+    in a background thread while the interpreter is shutting down.
+    """
+    previous = getattr(_cancel_scope, "event", None)
+    _cancel_scope.event = event
+    try:
+        yield
+    finally:
+        _cancel_scope.event = previous
+
+
+def cancellation_requested() -> bool:
+    event = getattr(_cancel_scope, "event", None)
+    return event is not None and event.is_set()
 
 
 def set_seed(seed: int) -> None:
@@ -107,6 +137,8 @@ class ModelTrainer:
         val_losses: List[float] = []
 
         for epoch in range(epochs):
+            if cancellation_requested():
+                raise TrainingCancelled("Training cancelled")
             train_loss = self._run_epoch(train_loader, train=True)
             val_loss = self._run_epoch(val_loader, train=False)
             train_losses.append(train_loss)
